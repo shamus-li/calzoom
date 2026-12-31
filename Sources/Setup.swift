@@ -154,9 +154,10 @@ struct SetupView: View {
             Section("Updates") {
                 Toggle("Update automatically", isOn: $updater.automatic)
                 LabeledContent("Version \(updater.version)") {
-                    HStack {
-                        if let status = updater.status { Text(status) }
-                        Button("Check Now") { Task { await updater.check() } }.disabled(updater.checking)
+                    if let install = updater.install {
+                        Button("Restart to Update", action: install)
+                    } else {
+                        Button("Check Now", action: updater.check)
                     }
                 }
             }

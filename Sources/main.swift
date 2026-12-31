@@ -68,18 +68,16 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         server = startServer()
-        if !openedByCalendar { setup.show() }
+        let quiet = updater.reopenedQuietly()
+        if !openedByCalendar, !quiet { setup.show() }
         updater.idle = { creating == 0 && !hasOpenWindow }
-        Task {
-            await prepare()
-            await updater.checkIfDue()
-        }
+        Task { await prepare() }
         // Regular use keeps Zoom from ending the session.
         Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in
             Task { @MainActor in
                 zoom.forget()
                 await prepare()
-                await updater.checkIfDue()
+                updater.installIfIdle()
             }
         }
     }
@@ -92,7 +90,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
     @MainActor @objc func checkForUpdates() {
         setup.show()
-        Task { await updater.check() }
+        if updater.install == nil { updater.check() }
     }
 }
 
