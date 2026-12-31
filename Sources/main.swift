@@ -8,7 +8,9 @@ let cookies = configuration.httpCookieStorage!
 loadSession(into: cookies)
 let zoom = Zoom(configuration)
 let signIn = SignIn(zoom: zoom, storage: cookies)
-let setup = Setup(signIn: signIn)
+let updater = Updater()
+let setup = Setup(zoom: zoom, signIn: signIn, updater: updater)
+var creating = 0
 
 @MainActor func alert(_ title: String, _ text: String) {
     // Run from the run loop, because a dialog opened inside a task stops every other task until it closes.
@@ -25,19 +27,20 @@ let setup = Setup(signIn: signIn)
 
 // Reads Zoom's form ahead of time and renews an expired session. Never asks a person to sign in.
 @MainActor func prepare() async {
+    guard signIn.hasAccount else { return }
     do {
         _ = try await zoom.prepare().value
         saveSession(cookies)
-        setup.state = .ready
+        setup.session(valid: true)
     } catch ZoomError.signedOut {
-        setup.state = await signIn.renew(mayAsk: false) ? .ready : .signedOut
-    } catch {
-        if setup.state == .checking { setup.state = .ready } // Offline says nothing about the session.
-    }
+        setup.session(valid: await signIn.renew(mayAsk: false))
+    } catch {} // Offline says nothing about the session.
 }
 
 // Makes one meeting and returns its link. Calendar shows its own message with Try Again when there is none.
 @MainActor func create(before deadline: Date) async -> String? {
+    creating += 1
+    defer { creating -= 1 }
     do {
         let meeting = try await zoom.save(try await zoom.prepare().value)
         saveSession(cookies)
@@ -45,7 +48,7 @@ let setup = Setup(signIn: signIn)
     } catch ZoomError.signedOut {
         zoom.forget()
         guard await signIn.renew(mayAsk: true) else { return nil }
-        setup.state = .ready
+        setup.session(valid: true)
         // After a longer sign-in Calendar no longer accepts the link, so the meeting would go unused.
         return Date() < deadline ? await create(before: deadline) : nil
     } catch ZoomError.refused(let reason) {
@@ -66,12 +69,17 @@ final class Delegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         server = startServer()
         if !openedByCalendar { setup.show() }
-        Task { await prepare() }
+        updater.idle = { creating == 0 && !hasOpenWindow }
+        Task {
+            await prepare()
+            await updater.checkIfDue()
+        }
         // Regular use keeps Zoom from ending the session.
         Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in
             Task { @MainActor in
                 zoom.forget()
                 await prepare()
+                await updater.checkIfDue()
             }
         }
     }
@@ -81,7 +89,15 @@ final class Delegate: NSObject, NSApplicationDelegate {
         setup.show()
         return false
     }
+
+    @MainActor @objc func checkForUpdates() {
+        setup.show()
+        Task { await updater.check() }
+    }
 }
+
+let delegate = Delegate()
+app.delegate = delegate
 
 // The sign-in window needs an Edit menu for Command-V and Passwords AutoFill.
 let edit = NSMenu(title: "Edit")
@@ -92,12 +108,11 @@ edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll), keyEq
 app.mainMenu = NSMenu()
 let main = NSMenu()
 main.addItem(withTitle: "About CalZoom", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+main.addItem(withTitle: "Check for Updates…", action: #selector(Delegate.checkForUpdates), keyEquivalent: "").target = delegate
 main.addItem(.separator())
 main.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose), keyEquivalent: "w")
 main.addItem(withTitle: "Quit CalZoom", action: #selector(NSApplication.terminate), keyEquivalent: "q")
 app.mainMenu!.addItem(withTitle: "CalZoom", action: nil, keyEquivalent: "").submenu = main
 app.mainMenu!.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
 
-let delegate = Delegate()
-app.delegate = delegate
 app.run()

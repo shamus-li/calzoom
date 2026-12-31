@@ -11,6 +11,10 @@ enum ZoomError: Error, Equatable {
 @MainActor final class Zoom {
     struct Form: Sendable { let token: String, body: Data }
     struct Meeting: Equatable { let link: String, number: String }
+    struct Account: Equatable { let name: String, email: String }
+
+    // An organization has its own address, such as cornell.zoom.us, and some personal accounts are on a regional one.
+    var site = "zoom.us"
 
     // Without this, a signed-out request would follow Zoom's redirect to its sign-in page.
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {
@@ -47,6 +51,22 @@ enum ZoomError: Error, Equatable {
 
     func forget() { prepared = nil }
 
+    func account() async throws -> Account {
+        let token = try await prepare().value.token
+        let reply = try JSONSerialization.jsonObject(with: await send("/multi_account/list", method: "POST", headers: [
+            "ZOOM-CSRFTOKEN": token, "X-Requested-With": "XMLHttpRequest"
+        ])) as? [String: Any]
+        guard let user = (reply?["result"] as? [[String: Any]])?.first, let email = user["email"] as? String else { throw unexpected }
+        return Account(name: user["userName"] as? String ?? email, email: email)
+    }
+
+    // Ends the session on Zoom's side.
+    func signOut() async {
+        prepared?.task.cancel()
+        forget()
+        _ = try? await send("/logout")
+    }
+
     // Never retried, so one keyword cannot make two meetings.
     func save(_ form: Form) async throws -> Meeting {
         prepared = nil // Each meeting needs its own form and passcode.
@@ -57,8 +77,8 @@ enum ZoomError: Error, Equatable {
             guard let number = result["mn"].map({ "\($0)" }), let join = result["joinLink"] as? String else {
                 throw ZoomError.unconfirmed
             }
-            let link = join.replacingOccurrences(of: "https://zoom.us/", with: "https://cornell.zoom.us/")
-            guard link.hasPrefix("https://cornell.zoom.us/j/\(number)?pwd=") else { throw ZoomError.unconfirmed }
+            let link = join.replacingOccurrences(of: "https://zoom.us/", with: "https://\(site)/")
+            guard let url = URL(string: link), isZoom(url), url.path() == "/j/\(number)" else { throw ZoomError.unconfirmed }
             return Meeting(link: link, number: number)
         } catch let error as ZoomError {
             throw error
@@ -77,7 +97,7 @@ enum ZoomError: Error, Equatable {
     }
 
     private func send(_ path: String, method: String = "GET", headers: [String: String] = [:], body: Data? = nil) async throws -> Data {
-        var request = URLRequest(url: URL(string: "https://zoom.us" + path)!)
+        var request = URLRequest(url: URL(string: "https://" + site + path)!)
         request.httpMethod = method
         request.httpBody = body
         request.allHTTPHeaderFields = headers
@@ -85,6 +105,11 @@ enum ZoomError: Error, Equatable {
         if (300..<400).contains((response as! HTTPURLResponse).statusCode) { throw ZoomError.signedOut }
         return data
     }
+}
+
+func isZoom(_ url: URL) -> Bool {
+    guard url.scheme == "https", let host = url.host() else { return false }
+    return host == "zoom.us" || host.hasSuffix(".zoom.us")
 }
 
 private let unexpected = ZoomError.refused("Zoom’s website sent an unexpected reply.")

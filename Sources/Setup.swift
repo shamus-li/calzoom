@@ -1,27 +1,35 @@
 import SwiftUI
 
 // CalZoom shows a Dock icon and menu bar only while one of its windows is open.
-@MainActor func updatePresence() {
-    let open = NSApp.windows.contains { $0.isVisible && $0.styleMask.contains(.titled) }
-    NSApp.setActivationPolicy(open ? .regular : .accessory)
-}
+@MainActor var hasOpenWindow: Bool { NSApp.windows.contains { $0.isVisible && $0.styleMask.contains(.titled) } }
+@MainActor func updatePresence() { NSApp.setActivationPolicy(hasOpenWindow ? .regular : .accessory) }
 
 @MainActor final class Setup: NSObject, ObservableObject, NSWindowDelegate {
-    enum State { case checking, signedOut, ready }
+    enum State { case signedOut, signingIn, welcome, signedIn }
 
-    @Published var state = State.checking
+    @Published private(set) var state: State
+    @Published private(set) var account: Zoom.Account?
+    let updater: Updater
+    private let zoom: Zoom
     private let signIn: SignIn
     private var window: NSWindow?
 
-    init(signIn: SignIn) { self.signIn = signIn }
+    init(zoom: Zoom, signIn: SignIn, updater: Updater) {
+        self.zoom = zoom
+        self.signIn = signIn
+        self.updater = updater
+        state = signIn.hasAccount ? .signedIn : .signedOut
+    }
+
+    var hasAccount: Bool { signIn.hasAccount }
 
     func show() {
         if window == nil {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: SetupView(setup: self)))
+            let window = NSWindow(contentViewController: NSHostingController(rootView: SetupView(setup: self, updater: updater)))
             window.title = "CalZoom"
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
-            window.styleMask = [.titled, .closable, .fullSizeContentView]
+            window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
             window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
             window.delegate = self
@@ -33,12 +41,31 @@ import SwiftUI
         window?.makeKeyAndOrderFront(nil)
     }
 
+    // Called whenever Zoom has just accepted or refused the session.
+    func session(valid: Bool) {
+        guard state != .signingIn else { return }
+        if !valid {
+            state = .signedOut
+        } else if state == .signedOut {
+            state = .signedIn
+        }
+        if valid, account == nil { Task { account = try? await zoom.account() } }
+    }
+
     func startSignIn() {
-        state = .checking
+        state = .signingIn
         Task {
-            state = await signIn.renew(mayAsk: true) ? .ready : .signedOut
+            let signedIn = await signIn.renew(mayAsk: true)
+            state = signedIn ? .welcome : .signedOut
+            session(valid: signedIn)
             show()
         }
+    }
+
+    @objc func signOut() {
+        account = nil
+        state = .signedOut
+        Task { await signIn.signOut() }
     }
 
     func openCalendar() {
@@ -46,46 +73,103 @@ import SwiftUI
         window?.close()
     }
 
+    func openZoom(_ path: String) { NSWorkspace.shared.open(URL(string: "https://\(zoom.site)\(path)")!) }
+
     func windowWillClose(_ notification: Notification) {
         window = nil
+        if state == .welcome { state = .signedIn }
         DispatchQueue.main.async { updatePresence() }
     }
 }
 
 struct SetupView: View {
     @ObservedObject var setup: Setup
+    @ObservedObject var updater: Updater
 
     var body: some View {
-        VStack(spacing: 0) {
-            if setup.state == .ready {
-                Example().padding(.bottom, 24)
-                Text("You’re All Set").font(.title.bold())
-                Text("In an event’s Location, type **zoom** and choose **Zoom Meeting**.")
-                    .foregroundStyle(.secondary).padding(.top, 6)
-            } else {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96).padding(.bottom, 12)
-                Text("Zoom Meetings in Calendar").font(.title.bold())
-                Text("Sign in with your Cornell account.").foregroundStyle(.secondary).padding(.top, 6)
-            }
-            Spacer()
-            Button {
-                if setup.state == .ready { setup.openCalendar() } else { setup.startSignIn() }
-            } label: {
-                ZStack {
-                    Text(setup.state == .ready ? "Open Calendar" : "Sign In").opacity(setup.state == .checking ? 0 : 1)
-                    if setup.state == .checking { ProgressView().controlSize(.small) }
-                }
-                .frame(width: 180)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.extraLarge)
-            .keyboardShortcut(.defaultAction)
-            .disabled(setup.state == .checking)
+        switch setup.state {
+        case .signedOut, .signingIn: signIn
+        case .welcome: welcome
+        case .signedIn: settings
         }
-        .multilineTextAlignment(.center)
+    }
+
+    private var signIn: some View {
+        VStack(spacing: 0) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96).padding(.bottom, 12)
+            Text("Zoom Meetings in Calendar").font(.title.bold())
+            Text("Sign in to your Zoom account.").foregroundStyle(.secondary).padding(.top, 6)
+            Spacer()
+            mainButton(setup.state == .signingIn ? nil : "Sign In", action: setup.startSignIn)
+            // An expired session goes back to the same organization's sign-in page.
+            if setup.hasAccount {
+                Button("Use Another Account", action: setup.signOut).buttonStyle(.link).padding(.top, 10)
+                    .disabled(setup.state == .signingIn)
+            }
+        }
         .padding(.top, 24)
         .padding([.horizontal, .bottom], 32)
         .frame(width: 440, height: 340)
+    }
+
+    private var welcome: some View {
+        VStack(spacing: 0) {
+            Example().padding(.bottom, 24)
+            Text("You’re All Set").font(.title.bold())
+            Text("In an event’s Location, type **zoom** and choose **Zoom Meeting**.")
+                .multilineTextAlignment(.center).foregroundStyle(.secondary).padding(.top, 6)
+            Spacer()
+            mainButton("Open Calendar", action: setup.openCalendar)
+        }
+        .padding(.top, 24)
+        .padding([.horizontal, .bottom], 32)
+        .frame(width: 440, height: 340)
+    }
+
+    private var settings: some View {
+        Form {
+            Section("Zoom Account") {
+                HStack(spacing: 10) {
+                    Image(systemName: "person.crop.circle.fill").font(.system(size: 32)).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(setup.account?.name ?? "Signed in")
+                        if let email = setup.account?.email { Text(email).font(.subheadline).foregroundStyle(.secondary) }
+                    }
+                    Spacer()
+                    Button("Sign Out", action: setup.signOut)
+                }
+                LabeledContent("Meetings") { Button("Open in Zoom") { setup.openZoom("/meeting") } }
+                LabeledContent("Meeting settings") { Button("Open in Zoom") { setup.openZoom("/profile/setting") } }
+            }
+            Section("Updates") {
+                Toggle("Update automatically", isOn: $updater.automatic)
+                LabeledContent("Version \(updater.version)") {
+                    HStack {
+                        if let status = updater.status { Text(status) }
+                        Button("Check Now") { Task { await updater.check() } }.disabled(updater.checking)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 440)
+    }
+
+    // Shows a spinner in place of a missing title.
+    private func mainButton(_ title: String?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            ZStack {
+                Text(title ?? " ")
+                if title == nil { ProgressView().controlSize(.small) }
+            }
+            .frame(width: 180)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.extraLarge)
+        .keyboardShortcut(.defaultAction)
+        .disabled(title == nil)
     }
 }
 

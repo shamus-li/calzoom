@@ -15,6 +15,8 @@ import WebKit
     }
 }
 
+@MainActor func deleteSession() { SecItemDelete(keychain as CFDictionary) }
+
 @MainActor func loadSession(into storage: HTTPCookieStorage) {
     var item: CFTypeRef?
     let query = keychain.merging([kSecReturnData: true]) { $1 }
@@ -28,9 +30,9 @@ import WebKit
     }
 }
 
-// Signs in through Zoom's own page. Cornell usually still recognizes this Mac, so the page finishes by itself
-// and stays hidden. The window appears only when Cornell needs a password or two-step login.
-@MainActor final class SignIn: NSObject, WKNavigationDelegate, NSWindowDelegate {
+// Signs in through Zoom's own page. An organization usually still recognizes this Mac, so the page finishes by itself
+// and stays hidden. The window appears only when it needs a password or two-step login.
+@MainActor final class SignIn: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     private let zoom: Zoom
     private let storage: HTTPCookieStorage
     private let page = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 720))
@@ -45,6 +47,26 @@ import WebKit
         self.storage = storage
         super.init()
         page.navigationDelegate = self
+        page.uiDelegate = self
+        if let site { zoom.site = site }
+    }
+
+    // The address of the account that signed in. It is kept when the session expires, and removed by signing out.
+    private var site: String? {
+        get { UserDefaults.standard.string(forKey: "site") }
+        set { UserDefaults.standard.set(newValue, forKey: "site") }
+    }
+
+    var hasAccount: Bool { site != nil }
+
+    func signOut() async {
+        site = nil
+        await zoom.signOut()
+        zoom.site = "zoom.us"
+        storage.removeCookies(since: .distantPast)
+        deleteSession()
+        // Also removes the organization's sign-in, which would otherwise sign the same person in again.
+        await page.configuration.websiteDataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
     }
 
     // Returns whether Zoom accepts requests. With mayAsk false, it gives up instead of showing the window.
@@ -55,7 +77,7 @@ import WebKit
             present()
         } else if !loading {
             loading = true
-            page.load(URLRequest(url: URL(string: "https://cornell.zoom.us/signin")!))
+            page.load(URLRequest(url: URL(string: "https://\(zoom.site)/signin")!))
         }
         return await withCheckedContinuation { waiting.append($0) }
     }
@@ -65,7 +87,7 @@ import WebKit
     func webView(_ page: WKWebView, didFinish navigation: WKNavigation!) {
         settling?.cancel()
         settling = Task {
-            if let host = page.url?.host(), host == "zoom.us" || host.hasSuffix(".zoom.us"), await accepted() { return finish(true) }
+            if let url = page.url, isZoom(url), await accepted(url.host()!) { return finish(true) }
             // Sign-in pages redirect several times. One that stays put is waiting for a person.
             try await Task.sleep(for: .seconds(1.5))
             if mayAsk { present() } else { finish(false) }
@@ -77,13 +99,26 @@ import WebKit
         if (error as? URLError)?.code != .cancelled, window == nil { finish(false) }
     }
 
+    // Sign-in buttons that open a new window continue in this one.
+    func webView(_ page: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
+                 windowFeatures: WKWindowFeatures) -> WKWebView? {
+        page.load(action.request)
+        return nil
+    }
+
     func windowWillClose(_ notification: Notification) { finish(false) }
 
-    private func accepted() async -> Bool {
+    private func accepted(_ host: String) async -> Bool {
         for cookie in await page.configuration.websiteDataStore.httpCookieStore.allCookies()
         where cookie.domain.hasSuffix("zoom.us") { storage.setCookie(cookie) }
+        let previous = zoom.site
         zoom.forget()
-        guard (try? await zoom.prepare().value) != nil else { return false }
+        zoom.site = host
+        guard (try? await zoom.prepare().value) != nil else {
+            zoom.site = previous
+            return false
+        }
+        site = host
         saveSession(storage)
         return true
     }

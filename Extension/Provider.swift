@@ -23,20 +23,22 @@ extension EKVirtualConferenceRoomTypeDescriptor: @retroactive @unchecked Sendabl
 // Opens the app if it is not running.
 @discardableResult
 private func ask(_ request: Request) async throws -> Data {
+    let sent = Date().timeIntervalSinceReferenceDate
     for attempt in 0..<50 {
-        if let port = CFMessagePortCreateRemote(nil, portName) { return try await send(request, to: port) }
+        if let port = CFMessagePortCreateRemote(nil, portName) { return try await send(request, at: sent, to: port) }
         if attempt == 0 { await MainActor.run { _ = NSWorkspace.shared.open(wakeURL) } }
         try await Task.sleep(for: .milliseconds(100))
     }
     throw CocoaError(.featureUnsupported)
 }
 
-private func send(_ request: Request, to port: CFMessagePort) async throws -> Data {
+private func send(_ request: Request, at sent: TimeInterval, to port: CFMessagePort) async throws -> Data {
     nonisolated(unsafe) let port = port
     return try await withCheckedThrowingContinuation { answer in
         DispatchQueue.global().async {
             var reply: Unmanaged<CFData>?
-            let status = CFMessagePortSendRequest(port, request.rawValue, nil, 5, 600, CFRunLoopMode.defaultMode.rawValue, &reply)
+            let sent = withUnsafeBytes(of: sent) { Data($0) }
+            let status = CFMessagePortSendRequest(port, request.rawValue, sent as CFData, 5, 600, CFRunLoopMode.defaultMode.rawValue, &reply)
             if status == kCFMessagePortSuccess, let reply {
                 answer.resume(returning: reply.takeRetainedValue() as Data)
             } else {

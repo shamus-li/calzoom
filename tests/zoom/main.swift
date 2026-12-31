@@ -54,7 +54,7 @@ var zoom = setup()
 _ = zoom.prepare(); _ = zoom.prepare()
 let first = try await zoom.prepare().value
 check(count(form) == 1 && count(save) == 0, "preparing reads once and creates nothing")
-check(try await zoom.save(first) == .init(link: "https://cornell.zoom.us/j/90000000001?pwd=x", number: "90000000001"), "link")
+check(try await zoom.save(first) == .init(link: "https://zoom.us/j/90000000001?pwd=x", number: "90000000001"), "link")
 let body = try JSONSerialization.jsonObject(with: FakeZoom.calls.last!.body) as! [String: NSDictionary]
 check(body["recurring"] == ["value": true, "labeled": false, "childParams": ["a": 1]], "recurring")
 check(body["recurringType"]?["value"] as? String == "CLASSIC" && body["topic"]?["value"] as? String == "My Meeting", "defaults")
@@ -71,6 +71,17 @@ check(await failure(setup([save: { (200, ["status": false, "errorMessage": "No."
 check(await failure(setup([save: { throw URLError(.notConnectedToInternet) }])) == .unreachable, "offline at save")
 check(await failure(setup([save: lost])) == .unconfirmed && count(save) == 1, "an uncertain save is never retried")
 check(await failure(setup([save: { (502, "<html>") }])) == .unconfirmed, "server error at save")
+@MainActor func link(_ join: String, site: String) async throws -> String {
+    let zoom = setup([save: { ok(["mn": 1, "joinLink": join]) }])
+    zoom.site = site
+    return try await zoom.save(zoom.prepare().value).link
+}
+check(try await link("https://zoom.us/j/1?pwd=x", site: "school.zoom.us") == "https://school.zoom.us/j/1?pwd=x", "organization link")
+check(try await link("https://us05web.zoom.us/j/1?pwd=x", site: "us05web.zoom.us") == "https://us05web.zoom.us/j/1?pwd=x", "personal link")
+check(try await link("https://zoom.us/j/1", site: "zoom.us") == "https://zoom.us/j/1", "link without passcode")
+check(await failure(setup([save: { ok(["mn": 1, "joinLink": "https://notzoom.us/j/1"]) }])) == .unconfirmed, "link to another website")
+let people: [[String: Any]] = [["userName": "Pat", "email": "pat@example.com"]]
+check(try await setup(["/multi_account/list": { ok(people) }]).account() == .init(name: "Pat", email: "pat@example.com"), "account")
 check(await failure(setup([save: { ok(["mn": 1, "joinLink": "https://zoom.us/j/2?pwd=x"]) }])) == .unconfirmed, "wrong link")
 for bad in [["meetingId": field(true)], ["invitee": field([["email": "x"]])]] {
     guard case .refused = await failure(setup(fields: bad)) else { print("FAILED: \(bad.keys)"); exit(1) }
