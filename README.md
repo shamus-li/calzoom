@@ -2,7 +2,7 @@
 
 Add a Zoom meeting to an Apple Calendar event by typing `zoom`.
 
-<img src="screenshot.png" width="522" alt="CalZoom’s window, showing zoom typed as a location and Zoom Meeting as the suggestion">
+<img src="screenshot.png" width="386" alt="A Calendar event with zoom typed as its location and Zoom Meeting suggested as a video call">
 
 ## Install
 
