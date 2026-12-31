@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor func updatePresence() { NSApp.setActivationPolicy(hasOpenWindow ? .regular : .accessory) }
 
 @MainActor final class Setup: NSObject, ObservableObject, NSWindowDelegate {
-    enum State { case signedOut, signingIn, welcome, signedIn }
+    enum State { case signedOut, busy, welcome, signedIn }
 
     @Published private(set) var state: State
     @Published private(set) var account: Zoom.Account?
@@ -43,7 +43,7 @@ import SwiftUI
 
     // Called whenever Zoom has just accepted or refused the session.
     func session(valid: Bool) {
-        guard state != .signingIn else { return }
+        guard state != .busy else { return }
         if !valid {
             state = .signedOut
         } else if state == .signedOut {
@@ -53,7 +53,7 @@ import SwiftUI
     }
 
     func startSignIn() {
-        state = .signingIn
+        state = .busy
         Task {
             let signedIn = await signIn.renew(mayAsk: true)
             state = signedIn ? .welcome : .signedOut
@@ -64,8 +64,12 @@ import SwiftUI
 
     @objc func signOut() {
         account = nil
-        state = .signedOut
-        Task { await signIn.signOut() }
+        let signingOut = signIn.signOut()
+        state = .busy
+        Task {
+            await signingOut.value
+            state = .signedOut
+        }
     }
 
     func openCalendar() {
@@ -88,7 +92,7 @@ struct SetupView: View {
 
     var body: some View {
         switch setup.state {
-        case .signedOut, .signingIn: signIn
+        case .signedOut, .busy: signIn
         case .welcome: welcome
         case .signedIn: settings
         }
@@ -100,11 +104,11 @@ struct SetupView: View {
             Text("Zoom Meetings in Calendar").font(.title.bold())
             Text("Sign in to your Zoom account.").foregroundStyle(.secondary).padding(.top, 6)
             Spacer()
-            mainButton(setup.state == .signingIn ? nil : "Sign In", action: setup.startSignIn)
+            mainButton(setup.state == .busy ? nil : "Sign In", action: setup.startSignIn)
             // An expired session goes back to the same organization's sign-in page.
             if setup.hasAccount {
                 Button("Use Another Account", action: setup.signOut).buttonStyle(.link).padding(.top, 10)
-                    .disabled(setup.state == .signingIn)
+                    .disabled(setup.state == .busy)
             }
         }
         .padding(.top, 24)
@@ -130,7 +134,13 @@ struct SetupView: View {
         Form {
             Section("Zoom Account") {
                 HStack(spacing: 10) {
-                    Image(systemName: "person.crop.circle.fill").font(.system(size: 32)).foregroundStyle(.secondary)
+                    AsyncImage(url: setup.account?.picture) { picture in
+                        picture.resizable().scaledToFill()
+                    } placeholder: {
+                        Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
+                    }
+                    .frame(width: 32, height: 32)
+                    .clipShape(.circle)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(setup.account?.name ?? "Signed in")
                         if let email = setup.account?.email { Text(email).font(.subheadline).foregroundStyle(.secondary) }

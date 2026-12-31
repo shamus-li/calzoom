@@ -11,7 +11,7 @@ enum ZoomError: Error, Equatable {
 @MainActor final class Zoom {
     struct Form: Sendable { let token: String, body: Data }
     struct Meeting: Equatable { let link: String, number: String }
-    struct Account: Equatable { let name: String, email: String }
+    struct Account: Equatable { let name: String, email: String, picture: URL? }
 
     // An organization has its own address, such as cornell.zoom.us, and some personal accounts are on a regional one.
     var site = "zoom.us"
@@ -57,7 +57,9 @@ enum ZoomError: Error, Equatable {
             "ZOOM-CSRFTOKEN": token, "X-Requested-With": "XMLHttpRequest"
         ])) as? [String: Any]
         guard let user = (reply?["result"] as? [[String: Any]])?.first, let email = user["email"] as? String else { throw unexpected }
-        return Account(name: user["userName"] as? String ?? email, email: email)
+        let picture = user["picUrl"] as? String ?? ""
+        return Account(name: user["userName"] as? String ?? email, email: email,
+                       picture: picture.isEmpty ? nil : URL(string: picture, relativeTo: URL(string: "https://\(site)")))
     }
 
     // Ends the session on Zoom's side.

@@ -38,6 +38,7 @@ import WebKit
     private let page = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 720))
     private var window: NSWindow?
     private var loading = false
+    private var organization: String?
     private var mayAsk = false
     private var settling: Task<Void, Error>?
     private var waiting: [CheckedContinuation<Bool, Never>] = []
@@ -59,14 +60,16 @@ import WebKit
 
     var hasAccount: Bool { site != nil }
 
-    func signOut() async {
+    func signOut() -> Task<Void, Never> {
         site = nil
-        await zoom.signOut()
-        zoom.site = "zoom.us"
-        storage.removeCookies(since: .distantPast)
-        deleteSession()
-        // Also removes the organization's sign-in, which would otherwise sign the same person in again.
-        await page.configuration.websiteDataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        return Task {
+            await zoom.signOut()
+            zoom.site = "zoom.us"
+            storage.removeCookies(since: .distantPast)
+            deleteSession()
+            // Also removes the organization's sign-in, which would otherwise sign the same person in again.
+            await page.configuration.websiteDataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        }
     }
 
     // Returns whether Zoom accepts requests. With mayAsk false, it gives up instead of showing the window.
@@ -77,9 +80,18 @@ import WebKit
             present()
         } else if !loading {
             loading = true
+            organization = site
             page.load(URLRequest(url: URL(string: "https://\(zoom.site)/signin")!))
         }
         return await withCheckedContinuation { waiting.append($0) }
+    }
+
+    // An organization's sign-in returns to its own Zoom address, but may then continue to a general one.
+    func webView(_ page: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        if action.targetFrame?.isMainFrame == true, let url = action.request.url, isZoom(url), url.path().hasPrefix("/saml") {
+            organization = url.host()
+        }
+        return .allow
     }
 
     func webView(_ page: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { settling?.cancel() }
@@ -87,7 +99,7 @@ import WebKit
     func webView(_ page: WKWebView, didFinish navigation: WKNavigation!) {
         settling?.cancel()
         settling = Task {
-            if let url = page.url, isZoom(url), await accepted(url.host()!) { return finish(true) }
+            if let url = page.url, isZoom(url), await accepted(on: url.host()!) { return finish(true) }
             // Sign-in pages redirect several times. One that stays put is waiting for a person.
             try await Task.sleep(for: .seconds(1.5))
             if mayAsk { present() } else { finish(false) }
@@ -108,19 +120,20 @@ import WebKit
 
     func windowWillClose(_ notification: Notification) { finish(false) }
 
-    private func accepted(_ host: String) async -> Bool {
+    private func accepted(on host: String) async -> Bool {
         for cookie in await page.configuration.websiteDataStore.httpCookieStore.allCookies()
         where cookie.domain.hasSuffix("zoom.us") { storage.setCookie(cookie) }
         let previous = zoom.site
-        zoom.forget()
-        zoom.site = host
-        guard (try? await zoom.prepare().value) != nil else {
-            zoom.site = previous
-            return false
+        for candidate in [organization, host == "app.zoom.us" ? "zoom.us" : host].compactMap(\.self) {
+            zoom.forget()
+            zoom.site = candidate
+            guard (try? await zoom.prepare().value) != nil else { continue }
+            site = candidate
+            saveSession(storage)
+            return true
         }
-        site = host
-        saveSession(storage)
-        return true
+        zoom.site = previous
+        return false
     }
 
     private func present() {

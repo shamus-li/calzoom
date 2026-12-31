@@ -80,8 +80,10 @@ check(try await link("https://zoom.us/j/1?pwd=x", site: "school.zoom.us") == "ht
 check(try await link("https://us05web.zoom.us/j/1?pwd=x", site: "us05web.zoom.us") == "https://us05web.zoom.us/j/1?pwd=x", "personal link")
 check(try await link("https://zoom.us/j/1", site: "zoom.us") == "https://zoom.us/j/1", "link without passcode")
 check(await failure(setup([save: { ok(["mn": 1, "joinLink": "https://notzoom.us/j/1"]) }])) == .unconfirmed, "link to another website")
-let people: [[String: Any]] = [["userName": "Pat", "email": "pat@example.com"]]
-check(try await setup(["/multi_account/list": { ok(people) }]).account() == .init(name: "Pat", email: "pat@example.com"), "account")
+let people: [[String: Any]] = [["userName": "Pat", "email": "pat@example.com", "picUrl": "https://zoom.us/p/pat.png"]]
+check(try await setup(["/multi_account/list": { ok(people) }]).account() == .init(name: "Pat", email: "pat@example.com", picture: URL(string: "https://zoom.us/p/pat.png")), "account")
+let plain: [[String: Any]] = [["userName": "Pat", "email": "pat@example.com", "picUrl": ""]]
+check(try await setup(["/multi_account/list": { ok(plain) }]).account().picture == nil, "account without a picture")
 check(await failure(setup([save: { ok(["mn": 1, "joinLink": "https://zoom.us/j/2?pwd=x"]) }])) == .unconfirmed, "wrong link")
 for bad in [["meetingId": field(true)], ["invitee": field([["email": "x"]])]] {
     guard case .refused = await failure(setup(fields: bad)) else { print("FAILED: \(bad.keys)"); exit(1) }

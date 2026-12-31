@@ -60,11 +60,12 @@ import Security
     }
 
     private func restart() {
-        // Opening the address starts CalZoom without its window.
+        // Opening the address starts CalZoom without its window. macOS needs a moment to notice that this copy has quit,
+        // and would otherwise only try to bring it forward.
         let target = hasOpenWindow ? Bundle.main.bundlePath : "calzoom:"
         let wait = Process()
         wait.executableURL = URL(fileURLWithPath: "/bin/sh")
-        wait.arguments = ["-c", "while kill -0 \(getpid()) 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open \"$0\"", target]
+        wait.arguments = ["-c", "while kill -0 \(getpid()) 2>/dev/null; do sleep 0.1; done; sleep 1; exec /usr/bin/open \"$0\"", target]
         try? wait.run()
         NSApp.terminate(nil)
     }
