@@ -12,4 +12,4 @@ ditto -c -k --keepParent build/CalZoom.app build/release/CalZoom.zip
 vendor/sparkle-*/bin/generate_appcast --download-url-prefix "https://github.com/shamus-li/calzoom/releases/download/$version/" build/release
 grep -q sparkle:edSignature build/release/appcast.xml
 git push
-gh release create "$version" build/release/CalZoom.zip build/release/appcast.xml --target "$(git rev-parse HEAD)" --title "CalZoom $version" --generate-notes
+gh release create "$version" build/release/CalZoom.zip build/release/appcast.xml --target "$(git rev-parse HEAD)" --title "CalZoom $version" --generate-notes --latest
